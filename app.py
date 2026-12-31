@@ -1,31 +1,16 @@
 import io
-import json
-import os
 import uuid
 from typing import Any
 
-from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
-from pydantic import BaseModel
 
-load_dotenv()
-app = FastAPI(title="Excel AI", version="0.1.0")
+app = FastAPI(title="Excel AI", version="0.2.0")
 WORKBOOKS: dict[str, bytes] = {}
 MAX_UPLOAD = 15 * 1024 * 1024
-
-
-class AskRequest(BaseModel):
-    workbook_id: str
-    question: str
-
-
-class FormulaRequest(BaseModel):
-    description: str
-    cell_context: str = ""
 
 
 def workbook_for(workbook_id: str):
@@ -53,7 +38,7 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "app": "Excel AI", "ai_configured": bool(os.getenv("OPENAI_API_KEY"))}
+    return {"status": "ok", "app": "Excel AI", "ai_mode": "browser-local", "api_key_required": False}
 
 
 @app.post("/api/upload")
@@ -75,55 +60,6 @@ async def upload_workbook(file: UploadFile = File(...)):
         "sheets": [sheet_preview(ws) for ws in wb.worksheets],
         "sheet_names": wb.sheetnames,
     }
-
-
-@app.post("/api/ask")
-def ask_ai(req: AskRequest):
-    if not req.question.strip():
-        raise HTTPException(status_code=400, detail="Enter a question first.")
-    wb = workbook_for(req.workbook_id)
-    context = []
-    for ws in wb.worksheets[:8]:
-        preview = sheet_preview(ws, 12)
-        context.append(preview)
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        return {
-            "answer": "AI is not connected yet. Add your OpenAI API key to enable workbook questions. Your workbook is uploaded and can still be previewed and downloaded.",
-            "ai_configured": False,
-        }
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key)
-        response = client.responses.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-            input=[
-                {"role": "system", "content": "You are Excel AI, a careful Excel expert. Answer clearly and practically. The workbook preview is partial, so say when you need more data. Do not claim to have edited the workbook. Give formulas with cell references when possible."},
-                {"role": "user", "content": "Workbook preview:\n" + json.dumps(context, ensure_ascii=False, default=str) + "\n\nQuestion: " + req.question},
-            ],
-        )
-        return {"answer": response.output_text, "ai_configured": True}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"AI request failed: {str(exc)}")
-
-
-@app.post("/api/formula")
-def formula_help(req: FormulaRequest):
-    if not req.description.strip():
-        raise HTTPException(status_code=400, detail="Describe what the formula should do.")
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail="AI is not configured. Add OPENAI_API_KEY to enable formula generation.")
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=api_key)
-        response = client.responses.create(
-            model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-            input="Create the best Excel formula for this request. Return the formula first, then a short explanation. Do not use markdown code fences. Request: " + req.description + "\nCell context: " + req.cell_context,
-        )
-        return {"result": response.output_text}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"AI request failed: {str(exc)}")
 
 
 @app.get("/api/download/{workbook_id}")
