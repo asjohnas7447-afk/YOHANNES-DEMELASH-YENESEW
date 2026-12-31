@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101014">
+  <title>Excel AI — Your spreadsheet copilot</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/"><span class="brand-mark">X</span><span>EXCEL<span class="gold">AI</span></span></a>
+      <span class="top-note"><i></i> Spreadsheet intelligence</span>
+    </header>
+    <main>
+      <section class="hero">
+        <div class="eyebrow">YOUR AI SPREADSHEET COPILOT</div>
+        <h1>Make Excel work<br><span>smarter.</span></h1>
+        <p>Understand data, get formula help, and work with your spreadsheets using plain language.</p>
+      </section>
+      <section class="workspace">
+        <div class="upload-panel" id="uploadPanel">
+          <div class="upload-icon">↑</div>
+          <h2>Start with your workbook</h2>
+          <p>Upload an Excel .xlsx file to explore it with Excel AI.</p>
+          <label class="upload-button" for="fileInput">Choose Excel file</label>
+          <input id="fileInput" type="file" accept=".xlsx">
+          <div class="muted">Maximum file size: 15 MB · .xlsx format</div>
+          <div id="uploadStatus" class="status" role="status"></div>
+        </div>
+        <section class="workbook hidden" id="workbookPanel">
+          <div class="workbook-head">
+            <div><div class="eyebrow">CURRENT WORKBOOK</div><h2 id="fileName">Workbook.xlsx</h2></div>
+            <button id="downloadBtn" class="secondary">↓ Download workbook</button>
+          </div>
+          <div class="sheet-tabs" id="sheetTabs"></div>
+          <div class="table-wrap"><table id="previewTable"></table></div>
+          <div class="assistant">
+            <div class="assistant-title"><span class="spark">✦</span><div><strong>Ask Excel AI</strong><small>Ask about your data, formulas, or spreadsheet tasks.</small></div></div>
+            <div class="ask-row"><input id="question" placeholder="e.g. Explain the trends in this sheet..." maxlength="1500"><button id="askBtn">Ask AI ↗</button></div>
+            <div id="answer" class="answer hidden"></div>
+          </div>
+        </section>
+      </section>
+      <section class="tools">
+        <div class="tool-card"><span>ƒx</span><h3>Formula assistant</h3><p>Describe what you need and get an Excel formula with an explanation.</p><div class="formula-row"><input id="formulaDescription" placeholder="e.g. Calculate 15% tax from cell B2"><button id="formulaBtn">Generate</button></div><div id="formulaResult" class="answer hidden"></div></div>
+        <div class="tool-card"><span>▦</span><h3>Workbook insights</h3><p>Upload a workbook to preview worksheets and ask questions about the visible data.</p></div>
+        <div class="tool-card"><span>⇩</span><h3>Keep your file</h3><p>Download your original workbook after exploring it. Editing actions are coming in a later release.</p></div>
+      </section>
+      <footer>EXCEL AI <span>·</span> Early access MVP <span>·</span> Do not upload confidential files</footer>
+    </main>
+  </div>
+  <script>
+    let workbookId = null;
+    let sheetData = [];
+    let activeSheet = 0;
+    const $ = (id) => document.getElementById(id);
+    const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    function showStatus(message, error=false) { $("uploadStatus").textContent = message; $("uploadStatus").className = "status " + (error ? "error" : ""); }
+    $("fileInput").addEventListener("change", async (event) => {
+      const file = event.target.files[0]; if (!file) return;
+      showStatus("Uploading and reading workbook…");
+      const body = new FormData(); body.append("file", file);
+      try {
+        const res = await fetch("/api/upload", {method:"POST", body});
+        const data = await res.json(); if (!res.ok) throw new Error(data.detail || "Upload failed");
+        workbookId = data.workbook_id; sheetData = data.sheets; activeSheet = 0;
+        $("fileName").textContent = data.filename;
+        $("uploadPanel").classList.add("hidden"); $("workbookPanel").classList.remove("hidden");
+        renderSheets(); showStatus("");
+      } catch (err) { showStatus(err.message, true); }
+    });
+    function renderSheets() {
+      $("sheetTabs").innerHTML = sheetData.map((s,i)=>'<button class="sheet-tab '+(i===activeSheet?'active':'')+'" data-index="'+i+'">'+esc(s.name)+'</button>').join("");
+      document.querySelectorAll(".sheet-tab").forEach(b=>b.addEventListener("click",()=>{activeSheet=Number(b.dataset.index);renderSheets();}));
+      const rows = sheetData[activeSheet].rows || [];
+      $("previewTable").innerHTML = rows.map((row,ri)=>"<tr>"+row.map(cell=>ri===0?"<th>"+esc(cell)+"</th>":"<td>"+esc(cell)+"</td>").join("")+"</tr>").join("");
+      if (!rows.length) $("previewTable").innerHTML = "<tr><td>This worksheet is empty.</td></tr>";
+    }
+    $("downloadBtn").addEventListener("click",()=>{if(workbookId)window.location.href="/api/download/"+workbookId;});
+    $("askBtn").addEventListener("click", async ()=>{
+      const question=$("question").value.trim(); if(!question||!workbookId)return;
+      $("askBtn").disabled=true; $("askBtn").textContent="Thinking…"; $("answer").classList.remove("hidden"); $("answer").textContent="Working on your question…";
+      try {const res=await fetch("/api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({workbook_id:workbookId,question})});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Request failed");$("answer").textContent=data.answer;}
+      catch(err){$("answer").textContent=err.message;} finally{$("askBtn").disabled=false;$("askBtn").textContent="Ask AI ↗";}
+    });
+    $("formulaBtn").addEventListener("click", async ()=>{
+      const description=$("formulaDescription").value.trim();if(!description)return;
+      $("formulaBtn").disabled=true;$("formulaBtn").textContent="Generating…";$("formulaResult").classList.remove("hidden");$("formulaResult").textContent="Creating formula…";
+      try{const res=await fetch("/api/formula",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({description})});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Request failed");$("formulaResult").textContent=data.result;}
+      catch(err){$("formulaResult").textContent=err.message;}finally{$("formulaBtn").disabled=false;$("formulaBtn").textContent="Generate";}
+    });
+  </script>
+</body>
+</html>
