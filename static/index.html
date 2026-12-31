@@ -37,27 +37,60 @@
           <div class="sheet-tabs" id="sheetTabs"></div>
           <div class="table-wrap"><table id="previewTable"></table></div>
           <div class="assistant">
-            <div class="assistant-title"><span class="spark">✦</span><div><strong>Ask Excel AI</strong><small>Ask about your data, formulas, or spreadsheet tasks.</small></div></div>
-            <div class="ask-row"><input id="question" placeholder="e.g. Explain the trends in this sheet..." maxlength="1500"><button id="askBtn">Ask AI ↗</button></div>
+            <div class="assistant-title"><span class="spark">✦</span><div><strong>Ask Excel AI</strong><small>Runs on your device. First use downloads the free AI model.</small></div></div>
+            <div id="aiStatus" class="status" role="status">Free on-device AI · WebGPU required · model downloads on first use</div><div class="ask-row"><input id="question" placeholder="e.g. Explain the trends in this sheet..." maxlength="1500"><button id="askBtn">Ask AI ↗</button></div>
             <div id="answer" class="answer hidden"></div>
           </div>
         </section>
       </section>
       <section class="tools">
-        <div class="tool-card"><span>ƒx</span><h3>Formula assistant</h3><p>Describe what you need and get an Excel formula with an explanation.</p><div class="formula-row"><input id="formulaDescription" placeholder="e.g. Calculate 15% tax from cell B2"><button id="formulaBtn">Generate</button></div><div id="formulaResult" class="answer hidden"></div></div>
+        <div class="tool-card"><span>ƒx</span><h3>Formula assistant</h3><p>Generate Excel formulas locally in your browser, without an API key.</p><div class="formula-row"><input id="formulaDescription" placeholder="e.g. Calculate 15% tax from cell B2"><button id="formulaBtn">Generate</button></div><div id="formulaResult" class="answer hidden"></div></div>
         <div class="tool-card"><span>▦</span><h3>Workbook insights</h3><p>Upload a workbook to preview worksheets and ask questions about the visible data.</p></div>
-        <div class="tool-card"><span>⇩</span><h3>Keep your file</h3><p>Download your original workbook after exploring it. Editing actions are coming in a later release.</p></div>
+        <div class="tool-card"><span>⇩</span><h3>Keep your file</h3><p>Download your original workbook after exploring it. AI runs locally in your browser. Workbook editing is not available yet.</p></div>
       </section>
-      <footer>EXCEL AI <span>·</span> Early access MVP <span>·</span> Do not upload confidential files</footer>
+      <footer>EXCEL AI <span>·</span> Free browser AI <span>·</span> Do not upload confidential files</footer>
     </main>
   </div>
-  <script>
+  <script type="module">
     let workbookId = null;
     let sheetData = [];
     let activeSheet = 0;
+    let engine = null;
+    let enginePromise = null;
+    const MODEL_ID = "Qwen2.5-0.5B-Instruct-q4f16_1-MLC";
     const $ = (id) => document.getElementById(id);
     const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
     function showStatus(message, error=false) { $("uploadStatus").textContent = message; $("uploadStatus").className = "status " + (error ? "error" : ""); }
+    function aiStatus(message, error=false) { $("aiStatus").textContent = message; $("aiStatus").className = "status " + (error ? "error" : ""); }
+    async function getEngine() {
+      if (engine) return engine;
+      if (enginePromise) return enginePromise;
+      if (!("gpu" in navigator)) throw new Error("Your browser does not support WebGPU. Please use an up-to-date Chrome or Edge browser on a compatible computer.");
+      enginePromise = (async () => {
+        aiStatus("Loading the free AI engine…");
+        const webllm = await import("https://esm.run/@mlc-ai/web-llm");
+        const created = await webllm.CreateMLCEngine(MODEL_ID, {
+          initProgressCallback: (progress) => {
+            const percent = Math.round((progress.progress || 0) * 100);
+            aiStatus(progress.text || ("Downloading and preparing AI model: " + percent + "%"));
+          }
+        });
+        engine = created;
+        aiStatus("Free on-device AI is ready. Your questions are processed in this browser.");
+        return engine;
+      })();
+      try { return await enginePromise; }
+      catch (err) { enginePromise = null; throw err; }
+    }
+    async function askLocalAI(prompt, system) {
+      const ai = await getEngine();
+      const result = await ai.chat.completions.create({
+        messages: [{role:"system",content:system},{role:"user",content:prompt}],
+        temperature:0.2,
+        max_tokens:500
+      });
+      return result.choices?.[0]?.message?.content || "The model did not return an answer. Please try again.";
+    }
     $("fileInput").addEventListener("change", async (event) => {
       const file = event.target.files[0]; if (!file) return;
       showStatus("Uploading and reading workbook…");
@@ -81,15 +114,23 @@
     $("downloadBtn").addEventListener("click",()=>{if(workbookId)window.location.href="/api/download/"+workbookId;});
     $("askBtn").addEventListener("click", async ()=>{
       const question=$("question").value.trim(); if(!question||!workbookId)return;
-      $("askBtn").disabled=true; $("askBtn").textContent="Thinking…"; $("answer").classList.remove("hidden"); $("answer").textContent="Working on your question…";
-      try {const res=await fetch("/api/ask",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({workbook_id:workbookId,question})});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Request failed");$("answer").textContent=data.answer;}
-      catch(err){$("answer").textContent=err.message;} finally{$("askBtn").disabled=false;$("askBtn").textContent="Ask AI ↗";}
+      $("askBtn").disabled=true; $("askBtn").textContent="Thinking…"; $("answer").classList.remove("hidden"); $("answer").textContent="Preparing local AI…";
+      try {
+        const context = sheetData.map(s=>({sheet:s.name,rows:s.rows})).slice(0,8);
+        const prompt = "Workbook preview (only the shown rows are available):\n"+JSON.stringify(context)+"\n\nQuestion: "+question;
+        const answer = await askLocalAI(prompt,"You are Excel AI, a careful Excel and spreadsheet expert. Answer clearly and practically. The workbook data is only a preview, so never claim to know unseen rows or cells. Provide formulas with cell references where possible. Do not claim to have edited the workbook.");
+        $("answer").textContent=answer;
+      } catch(err) { $("answer").textContent=err.message; aiStatus(err.message,true); }
+      finally{$("askBtn").disabled=false;$("askBtn").textContent="Ask AI ↗";}
     });
     $("formulaBtn").addEventListener("click", async ()=>{
       const description=$("formulaDescription").value.trim();if(!description)return;
-      $("formulaBtn").disabled=true;$("formulaBtn").textContent="Generating…";$("formulaResult").classList.remove("hidden");$("formulaResult").textContent="Creating formula…";
-      try{const res=await fetch("/api/formula",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({description})});const data=await res.json();if(!res.ok)throw new Error(data.detail||"Request failed");$("formulaResult").textContent=data.result;}
-      catch(err){$("formulaResult").textContent=err.message;}finally{$("formulaBtn").disabled=false;$("formulaBtn").textContent="Generate";}
+      $("formulaBtn").disabled=true;$("formulaBtn").textContent="Generating…";$("formulaResult").classList.remove("hidden");$("formulaResult").textContent="Preparing local AI…";
+      try {
+        const result=await askLocalAI("Create the best Excel formula for this request. Return the formula first, then a short explanation. Do not use markdown code fences. Request: "+description,"You are an expert Microsoft Excel formula assistant. Give syntactically correct formulas and briefly explain assumptions. If a cell reference is missing, state a reasonable example and label it clearly.");
+        $("formulaResult").textContent=result;
+      } catch(err) {$("formulaResult").textContent=err.message;aiStatus(err.message,true);}
+      finally{$("formulaBtn").disabled=false;$("formulaBtn").textContent="Generate";}
     });
   </script>
 </body>
